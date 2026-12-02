@@ -289,11 +289,11 @@ support is not claimed as accepted.
 <details>
 <summary><strong>What is the licensing status?</strong></summary>
 
-Each upstream component retains its own copyright and license. Some pinned
-upstream components do not provide a repository-level license grant, so this
-free, unsigned, ROM-free developer preview should not be treated as a broad
-open-source, commercial, or official-store license. See the scoped [legal and
-asset boundaries](docs/LEGAL-AND-ASSET-BOUNDARIES.md).
+AnnePad's own code is released under the [GNU GPL v3](LICENSE). Each upstream
+component keeps its own copyright and license, and some pinned upstream
+components have no repository-level license grant, so the license doesn't
+extend to them or to any game content. See the scoped [legal and asset
+boundaries](docs/LEGAL-AND-ASSET-BOUNDARIES.md).
 </details>
 
 ## Project map
