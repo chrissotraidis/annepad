@@ -105,6 +105,35 @@ inspection actions.
 
 ## AnnePad touch consequences
 
+AnnePad feeds touch input into the same normalized N64 input snapshot used by
+its other input paths. It does not patch Pokémon Stadium's gameplay logic to
+fake touch behavior.
+
+- **Left side:** protected analog stick and compact D-pad.
+- **Right side:** A, B, Z, four C buttons, Start, L, and R.
+- **Phone layout:** primary controls sit in the landscape side rails to keep
+  the game surface visible.
+- **Tablet layout:** wider low-grip placement for two-handed play.
+- **Customize:** move, resize, hide, show, or reset individual controls while
+  the game is running. Global opacity and separate phone/tablet layouts persist
+  between launches.
+- **Multitouch:** independent button lifetimes preserve quick taps and held
+  shoulders without cross-extension or stuck input.
+- **Controller coexistence:** touch controls can be hidden while using a
+  physical controller. Hardware acceptance still requires a real device.
+
+AnnePad's controller backend is SDL2 2.32.10. Preview 3 reconciles current SDL
+controller instance IDs with four stable player slots at startup, controller
+add/remove/remap events, foreground resume, and a bounded active check. A stale
+or detached handle is closed, its input becomes neutral, a sole returning pad
+reclaims player 1, and an additional pad takes the next free slot. This behavior
+has deterministic regression coverage. Bluetooth, wired, natural-sleep, full
+mapping, and two-controller acceptance still require hands-on hardware tests.
+
+Pokémon Stadium uses held R to reveal battle move assignments, L for cancel in
+relevant battle paths, and edge-triggered Z actions. AnnePad therefore keeps Z
+as a normal press-and-hold touch.
+
 - Preserve true simultaneous multitouch. R plus a Pokémon button is a real
   chord and must not be reduced to synthetic single-key events.
 - Give L and R longer short-tap retention than ordinary face buttons so a

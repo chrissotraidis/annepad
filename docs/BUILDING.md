@@ -27,6 +27,27 @@ cores, native iPad Simulator runtime, and unsigned iPhoneOS app compilation.
 Never place the ROM in a tracked path. `ref/` is local-only but scripts will
 accept an explicit path so clean checkouts need not use that layout.
 
+## Quick start
+
+```sh
+git clone https://github.com/chrissotraidis/annepad.git
+cd annepad
+
+./scripts/check-prerequisites.sh
+./scripts/fetch-sources.sh
+./scripts/prepare-game.sh --rom /absolute/path/to/your-game.v64
+./scripts/build-host-tools.sh
+./scripts/generate-game.sh --rom /absolute/path/to/your-game.v64
+
+# Playable Simulator app
+./scripts/build-ios-simulator.sh
+
+# Audited, unsigned iPhoneOS app and IPA
+./scripts/package-ios.sh
+```
+
+The phases below describe every step, including the macOS app.
+
 ## Build phases
 
 The following command names are the stable interface. Commands through the
@@ -245,3 +266,59 @@ Never commit the ROM, saves, signing material, IPA, or device container.
 The tag means locally reproduced source/package plus Simulator acceptance. It
 does not mean a signed physical-device build, public-distribution authorization,
 or App Store acceptance.
+
+## Build provenance and ROM-free packaging
+
+```mermaid
+flowchart LR
+    A["AnnePad scripts"] --> B["Pinned upstream source"]
+    B --> C["Maintained Apple/mobile patches"]
+    D["Your supported ROM"] --> E["Private validation and AOT generation"]
+    C --> F["Native arm64 app"]
+    E --> F
+    F --> G["Audited ROM-free IPA"]
+    D --> H["Files-based private app storage"]
+    H --> I["Native gameplay and saves"]
+    G --> I
+```
+
+`dependencies.lock.json` pins every source revision. Fetch scripts disable
+dependency push URLs, maintained patches are checked both forward and in
+reverse, and ROM-derived intermediate source remains ignored. The package audit
+rejects ROMs, saves, extracted assets, Simulator slices, private paths,
+credentials, provisioning profiles, signing keys, and debug-only release
+surfaces.
+
+This demonstrates repeat packaging of the same app. It does not establish an
+independent offline rebuild from the published release. Preview 4 adds an
+explicitly scoped build-recipe archive with wrapper source, pins, patch series,
+prepared-file hashes and license texts. It still requires external dependencies
+and private game inputs, and complete nested source delivery remains pending.
+The native executable includes ahead-of-time translated game logic. Absence of
+a ROM file or separable assets does not establish rights to redistribute every
+linked component.
+
+The physical-iPad signed path has been exercised. iPhone ergonomics, the
+controller matrix, audio-route interruptions, and broader hardware coverage
+remain open.
+
+## Project map
+
+| Path | Purpose |
+|---|---|
+| [`apple/`](../apple/) | Native Apple shell, ROM setup, touch UI, lifecycle, audio, and platform bridges |
+| [`patches/`](../patches/) | Maintained changes replayed onto exact upstream revisions |
+| [`dependencies.lock.json`](../dependencies.lock.json) | Machine-readable source pins |
+| [`scripts/fetch-sources.sh`](../scripts/fetch-sources.sh) | Materialize and verify the locked source graph |
+| [`scripts/build-ios-simulator.sh`](../scripts/build-ios-simulator.sh) | Build the playable release-profile Simulator app |
+| [`scripts/build-ios-device.sh`](../scripts/build-ios-device.sh) | Build unsigned or locally signed iPhoneOS apps |
+| [`scripts/package-ios.sh`](../scripts/package-ios.sh) | Build and audit the unsigned IPA |
+| [`scripts/verify-clean-checkout.sh`](../scripts/verify-clean-checkout.sh) | Fail-closed isolated rebuild and manifest comparison |
+| [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) | Game core, renderer, Apple shell, input, saves, and packaging design |
+| [`docs/BUILDING.md`](BUILDING.md) | Complete reproducible build and signing handoff |
+| [`docs/INSTALL_IPA.md`](INSTALL_IPA.md) | Install the unsigned developer preview with AltStore Classic |
+| [`docs/TESTING.md`](TESTING.md) | Automated, Simulator, and physical-device acceptance matrix |
+| [`docs/STATUS.md`](STATUS.md) | Current proven behavior and next concrete gate |
+
+Generated sources, external checkouts, ROMs, saves, build directories, logs,
+IPAs, and signing material are intentionally ignored.

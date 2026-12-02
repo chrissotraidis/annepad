@@ -9,6 +9,15 @@ TestFlight, or AltStore PAL package. You need a Mac or Windows PC running
 [AltServer](https://altstore.io/) so AltStore Classic can re-sign the app with
 your own Apple ID.
 
+## Install options
+
+| Option | Status | What to do |
+|---|---|---|
+| Make your own with PadMint | **Available** | See [Get started](../README.md#get-started). Releases hold the recipe only. |
+| Local iPhone or iPad build | **Available now** | Build and sign with your Apple development team using [BUILDING.md](BUILDING.md). |
+| Simulator | **Available now** | Best for development and UI testing. It is not a substitute for physical-device testing. |
+| App Store / TestFlight | **Not announced** | No listing or public TestFlight currently exists. |
+
 ## Install
 
 1. Install AltServer on your Mac or Windows PC and use it to install AltStore
