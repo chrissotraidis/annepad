@@ -1,5 +1,9 @@
 # Status
 
+## To do: week of 7 December 2026
+
+1. **Windows builds ([#20](https://github.com/chrissotraidis/annepad/pull/20)).** They wait on PadMint publishing its Windows IDO, binutils, Rabbitizer and asm-processor builds, which is Chris's decision (decision 2 in PadMint's [REMAINING.md](https://github.com/chrissotraidis/padmint/blob/main/docs/REMAINING.md)).
+
 ## Preview 4 diagnostic qualification — 19 September 2026
 
 Build 4 adds a bounded local crash/memory report and **Share Diagnostics** for
