@@ -3,6 +3,7 @@
 ## To do: week of 7 December 2026
 
 1. **Windows builds ([#20](https://github.com/chrissotraidis/annepad/pull/20)).** They wait on PadMint publishing its Windows IDO, binutils, Rabbitizer and asm-processor builds, which is Chris's decision (decision 2 in PadMint's [REMAINING.md](https://github.com/chrissotraidis/padmint/blob/main/docs/REMAINING.md)).
+2. **Issue #2 rental detail / Brock gym crash ([#2](https://github.com/chrissotraidis/annepad/issues/2)).** Root-caused in `N64ModernRuntime/librecomp/src/overlays.cpp` (`s_frag_live_range[id]` wiping disjoint live `id=0xEF` double-buffered model slots plus shared-alias / synthetic data-context gaps). Fixed in `patches/n64-modern-runtime/multi-instance-fragment-eviction.patch` and verified by `scripts/test-fragment-eviction.sh` against the real `overlays.cpp` runtime; live ROM / physical iOS Brock rental-detail verification remains required before closing #2.
 
 ## Preview 4 diagnostic qualification — 19 September 2026
 

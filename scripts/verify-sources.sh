@@ -62,6 +62,8 @@ git -C "$runtime" apply --reverse --check \
     "$ANNEPAD_ROOT/patches/n64-modern-runtime/ios-release-trace-exclusion.patch"
 git -C "$runtime" apply --reverse --check \
     "$ANNEPAD_ROOT/patches/n64-modern-runtime/synchronous-audio-tasks.patch"
+git -C "$runtime" apply --reverse --check \
+    "$ANNEPAD_ROOT/patches/n64-modern-runtime/multi-instance-fragment-eviction.patch"
 
 runtime_recompiler_changes=$(git -C "$runtime/N64Recomp" diff --name-only --ignore-submodules=dirty)
 [[ "$runtime_recompiler_changes" == "CMakeLists.txt" ]] || \
@@ -184,7 +186,8 @@ python3 "$script_dir/verify-patch-stack.py" "$runtime" \
     "$ANNEPAD_ROOT/patches/n64-modern-runtime/gbcart-exact-rom-validation.patch" \
     "$ANNEPAD_ROOT/patches/n64-modern-runtime/atomic-save-lifecycle.patch" \
     "$ANNEPAD_ROOT/patches/n64-modern-runtime/ios-release-trace-exclusion.patch" \
-    "$ANNEPAD_ROOT/patches/n64-modern-runtime/synchronous-audio-tasks.patch"
+    "$ANNEPAD_ROOT/patches/n64-modern-runtime/synchronous-audio-tasks.patch" \
+    "$ANNEPAD_ROOT/patches/n64-modern-runtime/multi-instance-fragment-eviction.patch"
 python3 "$script_dir/verify-patch-stack.py" "$renderer" \
     "$ANNEPAD_ROOT/patches/rt64/ios-metal-runtime.patch" \
     "$ANNEPAD_ROOT/patches/rt64/metal-descriptor-state-cache.patch" \

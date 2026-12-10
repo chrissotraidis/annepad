@@ -153,6 +153,34 @@ No claim of complete source delivery or legal clearance is made.
   share-controller construction and stale-error clearing all pass.
 - No new physical install, reporter-device reproduction or fixed battle is claimed.
 
+## Issue #2 root-cause fix (2026-12-10)
+
+Root cause confirmed in `N64ModernRuntime/librecomp/src/overlays.cpp` and
+`PokemonStadiumRecomp/disasm/src/19840.c` (upstream PSR #13):
+
+- Pokemon Stadium allocates multiple disjoint `0x3C000` RDRAM slots for
+  double-buffered (`func_80019760(5)`) and 5-slot (`func_80019760(9)`) Pokemon
+  models, all sharing pattern fragment `id=0xEF` (`0x8FF00000` bucket,
+  synthetic variants `0xC0000000`-`0xDFFFFFFF`).
+- `register_runtime_fragment` tracked only one `s_frag_live_range[id]` per
+  fragment `id`. When a second `id=0xEF` model or detail fragment loaded into
+  the back slot while the front slot was still actively rendered, the runtime
+  treated the front slot as superseded and ran `frag_range_erase` across it,
+  erasing live `func_map` entries (e.g. `0x801E40B8` / `0x801E4414`).
+- Related multi-instance hazards in the same path: `evict_prior_at_base` only
+  checked exact base equality rather than RDRAM range overlap; evicting one
+  variant unconditionally erased shared `0x8FF00000` aliases owned by a sibling;
+  `leave_unregistered()` left `runtime_fragment_id_to_section[id]` bound to a
+  still-live sibling; and `recomp_resolve_via_data_context` did not recognize
+  synthetic pattern variants (`0xCXXXXXXX`) when resolving `0x8FF0XXXX` during
+  a walk of the front slot after `gFragments[0xEF]` moved to the back slot.
+
+Fix maintained in `patches/n64-modern-runtime/multi-instance-fragment-eviction.patch`
+(see D-020 in `docs/DECISIONS.md`) and verified by `scripts/test-fragment-eviction.sh`
+against the real `overlays.cpp` runtime. Live Gym Leader Castle / Brock rental
+battle playthrough with a local ROM on macOS and physical iOS remains required
+before closing issue #2.
+
 The production dependency checkouts and existing release tags remain unchanged.
 Rollback of this wrapper change is an ordinary revert of the review commit;
 the prepared component commits exist only in a private restored checkout. The

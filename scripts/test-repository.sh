@@ -23,6 +23,7 @@ fi
 "$ANNEPAD_ROOT/scripts/test-touch-tap-latch.sh"
 "$ANNEPAD_ROOT/scripts/test-touch-visibility.sh"
 "$ANNEPAD_ROOT/scripts/test-controller-slots.sh"
+"$ANNEPAD_ROOT/scripts/test-fragment-eviction.sh"
 python3 "$ANNEPAD_ROOT/tests/patch_stack_test.py"
 
 required_docs=(
