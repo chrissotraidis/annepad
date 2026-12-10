@@ -216,3 +216,28 @@ replacement.
   background/foreground return.
 - Revisit if: physical-device performance, correctness, or maintainability
   evidence demonstrates a release-severity limitation that Plume fixes.
+
+## D-020 - Evict runtime fragments by RDRAM overlap rather than shared fragment id
+
+- Date: 2026-12-10
+- Status: accepted (runtime regression verified; live ROM/device battle verification pending)
+- Decision: replace `s_frag_live_range[id]` single-slot supersede eviction in
+  `N64ModernRuntime/librecomp/src/overlays.cpp` with RDRAM range-overlap eviction,
+  per-section relocation eviction, ownership-checked alias erasure for shared
+  pattern buckets (`0x8FF00000`), active `(section_index, runtime_base)` binding
+  checks in `unregister_runtime_fragment`, and synthetic-bucket support in
+  `recomp_resolve_via_data_context` / `librecomp_fragment_resolve_exit`.
+- Evidence: Pokemon Stadium's model loader (`src/19840.c`, `func_80019760(5)` and
+  `func_80019760(9)`) keeps 2 to 5 disjoint `0x3C000`-byte buffers concurrently
+  resident under pattern fragment `id=0xEF` (`0x8FF00000` / synthetic
+  `0xC5000000`+ variants). Previously, registering a second `id=0xEF` variant at
+  a disjoint RDRAM address triggered `frag_range_erase` on the first slot,
+  wiping live `func_map` entries such as `0x801E40B8` / `0x801E4414` while the
+  game was still rendering that slot (issue #2 / upstream PSR #13).
+- Verification: `scripts/test-fragment-eviction.sh` links the real patched
+  `overlays.cpp` and verifies concurrent disjoint `id=0xEF` slots, data-context
+  resolution, same-base and partial-overlap eviction, unrecompiled-load cleanup,
+  same-section relocation, and single-instance `Memmap_ClearFragmentMemmap`
+  behavior. Live Gym Leader Castle / Brock rental battle verification with a
+  player-supplied ROM on macOS and physical iOS remains required before closing
+  issue #2.

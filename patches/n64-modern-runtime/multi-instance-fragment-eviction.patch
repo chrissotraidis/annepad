@@ -1,0 +1,430 @@
+--- a/librecomp/src/overlays.cpp
++++ b/librecomp/src/overlays.cpp
+@@ -116,6 +116,11 @@
+ // reset its section_addresses[] entry. Mirrors gFragments[]: one slot
+ // per id. See unregister_runtime_fragment.
+ static std::unordered_map<uint32_t, size_t> runtime_fragment_id_to_section{};
++struct RuntimeFragmentBinding {
++    size_t section_index;
++    int32_t runtime_base;
++};
++static std::unordered_map<uint32_t, RuntimeFragmentBinding> runtime_fragment_id_live_base{};
+ 
+ // PSR issue #9 — historical fragment-INSTANCE registry. This is both ChatGPT's
+ // confirmation probe AND step 1 of the multi-instance-residency fix. Each entry
+@@ -179,7 +184,8 @@
+                                        const FuncEntry& func);
+ static void erase_fragment_slot_aliases(const SectionTableEntry& section,
+                                         int32_t runtime_base,
+-                                        uint32_t offset);
++                                        uint32_t offset,
++                                        size_t exclude_section_index);
+ 
+ // Recursive helper: writer entry points like register_runtime_fragment
+ // call internal helpers (scan_fragment_section_trampolines,
+@@ -249,11 +255,14 @@
+     for (int32_t k : doomed) func_map.erase(k);
+     return (uint32_t)doomed.size();
+ }
+-// Last live runtime range per fragment id (set in register_runtime_fragment). When the same id
+-// reloads at a DIFFERENT base, the prior instance is superseded under the current single-latest
+-// dispatch model, so its whole runtime range is unregistered (turns stale-wrong-code into a
+-// visible miss; Phase 2/3 will instead keep prior live instances dispatchable by range).
+-static std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> s_frag_live_range{};
++// Two runtime ranges overlap in 32-bit guest RDRAM address space.
++static inline bool runtime_ranges_overlap(int32_t a_base, uint32_t a_size,
++                                          int32_t b_base, uint32_t b_size) {
++    const uint64_t a_lo = uint32_t(a_base);
++    const uint64_t b_lo = uint32_t(b_base);
++    return a_lo < b_lo + uint64_t(b_size) &&
++           b_lo < a_lo + uint64_t(a_size);
++}
+ }  // anon namespace
+ 
+ // Forward declarations — definitions live further down with the rest
+@@ -991,6 +1000,22 @@
+     }
+ }
+ 
++static bool another_loaded_section_has_pattern_id(uint32_t pattern_id,
++                                                  size_t exclude_section_index) {
++    if (pattern_id == 0xFFFFFFFFu || sections_info.code_sections == nullptr) {
++        return false;
++    }
++    for (const LoadedSection& ls : loaded_sections) {
++        if (ls.section_table_index == exclude_section_index) {
++            continue;
++        }
++        if (sections_info.code_sections[ls.section_table_index].original_pattern_id == pattern_id) {
++            return true;
++        }
++    }
++    return false;
++}
++
+ static void erase_section_func_aliases(const SectionTableEntry& section,
+                                        int32_t runtime_base,
+                                        const FuncEntry& func) {
+@@ -999,18 +1024,25 @@
+     const int32_t offset = (int32_t)func.offset;
+     func_map.erase(runtime_base + offset);
+     if ((int32_t)section.ram_addr != runtime_base) {
+-        func_map.erase((int32_t)section.ram_addr + offset);
++        auto it = func_map.find((int32_t)section.ram_addr + offset);
++        if (it != func_map.end() && it->second == func.func) {
++            func_map.erase(it);
++        }
+     }
+ 
+     uint32_t original_base = 0;
+     if (section_original_fragment_base(section, original_base)) {
+-        func_map.erase((int32_t)original_base + offset);
++        auto it = func_map.find((int32_t)original_base + offset);
++        if (it != func_map.end() && it->second == func.func) {
++            func_map.erase(it);
++        }
+     }
+ }
+ 
+ static void erase_fragment_slot_aliases(const SectionTableEntry& section,
+                                         int32_t runtime_base,
+-                                        uint32_t offset) {
++                                        uint32_t offset,
++                                        size_t exclude_section_index) {
+     const int32_t signed_offset = (int32_t)offset;
+     func_map.erase(runtime_base + signed_offset);
+     if ((int32_t)section.ram_addr != runtime_base) {
+@@ -1018,7 +1050,8 @@
+     }
+ 
+     uint32_t original_base = 0;
+-    if (section_original_fragment_base(section, original_base)) {
++    if (section_original_fragment_base(section, original_base) &&
++        !another_loaded_section_has_pattern_id(section.original_pattern_id, exclude_section_index)) {
+         func_map.erase((int32_t)original_base + signed_offset);
+     }
+ }
+@@ -1092,64 +1125,39 @@
+         return (uint32_t)sections_info.code_sections[ci].size <= frag_size_in_ram;
+     };
+ 
+-    // Evict every prior recompiled occupant of this runtime base (skipping
+-    // skip_index, the section we are about to (re)install, if any). Removes its
+-    // runtime + link-time func_map aliases and trampoline-slot entries and resets
+-    // its section_addresses entry to the link literal. Used both before installing
+-    // a new section AND on the no-bind paths (issue #9): if we leave a fragment
+-    // unregistered we MUST still evict the prior variant at this base, otherwise
+-    // func(0,0) would dispatch to the stale prior variant's compiled code instead
+-    // of missing func_map and falling through to the interpreter on the real bytes.
+-    auto evict_prior_at_base = [&](size_t skip_index) {
++    // Evict every prior recompiled occupant whose runtime RDRAM range overlaps
++    // the new fragment's [fragment_ptr, fragment_ptr + new_extent) (skipping
++    // skip_index, the section we are about to (re)install, if any). Disjoint
++    // sibling instances sharing a pattern bucket id (e.g. Stadium's double-
++    // buffered or 5-slot id=0xEF model loader) stay resident and dispatchable.
++    auto evict_overlapping_at_range = [&](size_t skip_index, uint32_t new_extent) {
++        const uint32_t range_size = (new_extent != 0) ? new_extent : 1u;
+         auto evict_it = loaded_sections.begin();
+         while (evict_it != loaded_sections.end()) {
+-            if (evict_it->loaded_ram_addr != fragment_ptr ||
+-                evict_it->section_table_index == skip_index) {
++            const size_t old_idx = evict_it->section_table_index;
++            if (old_idx == skip_index) {
+                 ++evict_it;
+                 continue;
+             }
+             const SectionTableEntry& old_section =
+-                sections_info.code_sections[evict_it->section_table_index];
++                sections_info.code_sections[old_idx];
++            const int32_t old_base = evict_it->loaded_ram_addr;
++            const uint32_t old_size = (old_section.size != 0) ? old_section.size : 1u;
++            if (!runtime_ranges_overlap(fragment_ptr, range_size, old_base, old_size)) {
++                ++evict_it;
++                continue;
++            }
+             fprintf(stderr,
+                 "[reg-frag] EVICTING old section index=%zu (ram_addr=0x%08X size=0x%X) "
+-                "from runtime=0x%08X (installing index=%zd)\n",
+-                evict_it->section_table_index, uint32_t(old_section.ram_addr), old_section.size,
+-                (uint32_t)fragment_ptr, (ptrdiff_t)skip_index);
++                "from runtime=0x%08X (new runtime=0x%08X extent=0x%X installing index=%zd)\n",
++                old_idx, uint32_t(old_section.ram_addr), old_section.size,
++                (uint32_t)old_base, (uint32_t)fragment_ptr, range_size, (ptrdiff_t)skip_index);
+             fflush(stderr);
+             for (size_t fi = 0; fi < old_section.num_funcs; fi++) {
+                 const FuncEntry& fe = old_section.funcs[fi];
+                 if (fe.func == nullptr) continue;
+-                erase_section_func_aliases(old_section, fragment_ptr, fe);
+-                // Erase the OLD section's link-time alias too — for
+-                // pattern-shared bucket vrams (e.g. 0x8FF00000) this
+-                // is critical since multiple sections claim the same
+-                // alias, and the freshly-evicted variant's leftover
+-                // entries would shadow the new variant if it doesn't
+-                // have a func at the same offset.
+-                if ((int32_t)old_section.ram_addr != fragment_ptr) {
+-                    int32_t link_alias = (int32_t)old_section.ram_addr + (int32_t)fe.offset;
+-                    static const char* probe_s = std::getenv("PSR_FUNC_MAP_PROBE");
+-                    if (probe_s) {
+-                        uint32_t probe_a = (uint32_t)std::strtoul(probe_s, nullptr, 0);
+-                        if ((uint32_t)link_alias == probe_a) {
+-                            fprintf(stderr,
+-                                "[probe] EVICT erasing func_map[0x%08X] "
+-                                "(old_section=%zu link=0x%08X runtime=0x%08X fe.offset=0x%X)\n",
+-                                (uint32_t)link_alias,
+-                                evict_it->section_table_index,
+-                                (uint32_t)old_section.ram_addr,
+-                                (uint32_t)fragment_ptr,
+-                                (uint32_t)fe.offset);
+-                            fflush(stderr);
+-                        }
+-                    }
+-                    func_map.erase(link_alias);
+-                }
++                erase_section_func_aliases(old_section, old_base, fe);
+             }
+-            // Also drop trampoline-scanner-installed entries (the J-slot
+-            // dispatch range from 0x20 up to first real func offset).
+-            // The scanner re-runs at the bottom of this function for
+-            // the new section.
+             uint32_t first_func_offset = old_section.size;
+             for (size_t fi = 0; fi < old_section.num_funcs; fi++) {
+                 if (func_entry_may_be_fragment_jump_slot(old_section.funcs[fi])) {
+@@ -1159,61 +1167,29 @@
+                 if (off > 0 && off < first_func_offset) first_func_offset = off;
+             }
+             for (uint32_t slot_off = 0x20; slot_off + 8 <= first_func_offset; slot_off += 8) {
+-                erase_fragment_slot_aliases(old_section, fragment_ptr, slot_off);
+-                if ((int32_t)old_section.ram_addr != fragment_ptr) {
+-                    int32_t link_slot = (int32_t)old_section.ram_addr + (int32_t)slot_off;
+-                    static const char* probe_s = std::getenv("PSR_FUNC_MAP_PROBE");
+-                    if (probe_s) {
+-                        uint32_t probe_a = (uint32_t)std::strtoul(probe_s, nullptr, 0);
+-                        if ((uint32_t)link_slot == probe_a) {
+-                            fprintf(stderr,
+-                                "[probe] EVICT erasing trampoline-slot func_map[0x%08X] "
+-                                "(old_section=%zu link=0x%08X runtime=0x%08X slot=0x%X)\n",
+-                                (uint32_t)link_slot,
+-                                evict_it->section_table_index,
+-                                (uint32_t)old_section.ram_addr,
+-                                (uint32_t)fragment_ptr,
+-                                slot_off);
+-                            fflush(stderr);
+-                        }
+-                    }
+-                    func_map.erase(link_slot);
+-                }
++                erase_fragment_slot_aliases(old_section, old_base, slot_off, old_idx);
+             }
+-            // Reset the evicted section's address-table entry back to its
+-            // link-time vram. The section is no longer resident at this
+-            // runtime slot, so any reloc-driven RELOC_HI16/LO16 referencing
+-            // it must fall back to the fragment-space literal — matching
+-            // Memmap_GetFragmentVaddr. Without this the stale runtime base
+-            // corrupts fragment-id math for the evicted fragment.
++            if (frag_unreg_enabled()) {
++                frag_range_erase((uint32_t)old_base, (uint32_t)old_section.size);
++            }
+             if (section_addresses != nullptr) {
+                 secaddr_set(old_section.index, old_section.ram_addr, "evict-rst");
+             }
+             evict_it = loaded_sections.erase(evict_it);
+         }
++        if (frag_unreg_enabled() && new_extent != 0) {
++            frag_range_erase((uint32_t)fragment_ptr, new_extent);
++        }
+     };
+ 
+-    // Issue #9 no-bind cleanup: evict the prior same-base occupant, run the Phase-1
+-    // cross-base supersede, and record this instance's live extent — exactly the
+-    // bookkeeping the bind path does, minus the func_map install. After this,
+-    // func(0,0) at this base misses func_map and the interpreter runs the actual
+-    // relocated bytes (the correct model), which never crashes.
++    // Issue #9 no-bind cleanup: evict any prior occupant whose RDRAM range
++    // overlaps this newly-loaded unrecompiled fragment, without wiping disjoint
++    // sibling instances that share the same pattern id (e.g. id=0xEF). Clear
++    // this id's active ClearFragmentMemmap binding so a later clear for this
++    // unregistered fragment cannot unload a still-live sibling section.
+     auto leave_unregistered = [&]() {
+-        evict_prior_at_base((size_t)-1);
+-        if (frag_unreg_enabled()) {
+-            auto prev = s_frag_live_range.find(id);
+-            if (prev != s_frag_live_range.end() && prev->second.first != (uint32_t)fragment_ptr) {
+-                uint32_t erased = frag_range_erase(prev->second.first, prev->second.second);
+-                if (erased) {
+-                    fprintf(stderr, "[frag-unreg] id=%u superseded 0x%08X(size0x%X): erased %u stale func_map entries (no-bind new base 0x%08X)\n",
+-                            id, prev->second.first, prev->second.second, erased, (uint32_t)fragment_ptr);
+-                    fflush(stderr);
+-                }
+-            }
+-        }
+-        if (frag_size_in_ram != 0) {
+-            s_frag_live_range[id] = { (uint32_t)fragment_ptr, frag_size_in_ram };
+-        }
++        evict_overlapping_at_range((size_t)-1, frag_size_in_ram);
++        runtime_fragment_id_live_base.erase(id);
+     };
+ 
+     size_t found_index = (size_t)-1;
+@@ -1533,19 +1509,28 @@
+     // alias at this fragment_ptr AND link-time alias) before
+     // registering the new section's. Skip the section we are about to
+     // install so a no-op re-register doesn't churn it.
+-    evict_prior_at_base(found_index);
++    const uint32_t new_extent = std::max<uint32_t>(frag_size_in_ram, (uint32_t)section.size);
++    evict_overlapping_at_range(found_index, new_extent);
+ 
+-    // Issue #9 Phase 1: if this fragment id previously loaded at a DIFFERENT runtime base,
+-    // that prior instance is now superseded — completely unregister its runtime range so its
+-    // function-start / trampoline / interior-entry aliases can't resolve to old code under the
+-    // new section base. (Same-base reload just overwrites the same keys; no stale residue.)
+-    if (frag_unreg_enabled()) {
+-        auto prev = s_frag_live_range.find(id);
+-        if (prev != s_frag_live_range.end() && prev->second.first != (uint32_t)fragment_ptr) {
+-            uint32_t erased = frag_range_erase(prev->second.first, prev->second.second);
++    // If this exact section was previously loaded at a different runtime base,
++    // unregister that old base before moving section_addresses[section.index]
++    // to fragment_ptr. Disjoint sibling sections that only share a pattern id
++    // (e.g. id=0xEF double-buffered model slots) are NOT evicted.
++    auto prev_self = std::find_if(loaded_sections.begin(), loaded_sections.end(),
++        [found_index](const LoadedSection& s) { return s.section_table_index == found_index; });
++    if (prev_self != loaded_sections.end() && prev_self->loaded_ram_addr != fragment_ptr) {
++        const int32_t old_base = prev_self->loaded_ram_addr;
++        for (size_t fi = 0; fi < section.num_funcs; fi++) {
++            const FuncEntry& fe = section.funcs[fi];
++            if (fe.func == nullptr) continue;
++            erase_section_func_aliases(section, old_base, fe);
++        }
++        if (frag_unreg_enabled()) {
++            uint32_t erased = frag_range_erase((uint32_t)old_base, (uint32_t)section.size);
+             if (erased) {
+-                fprintf(stderr, "[frag-unreg] id=%u superseded 0x%08X(size0x%X): erased %u stale func_map entries (new base 0x%08X)\n",
+-                        id, prev->second.first, prev->second.second, erased, (uint32_t)fragment_ptr);
++                fprintf(stderr, "[frag-unreg] section=%zu (id=0x%X) relocated 0x%08X(size0x%X) -> 0x%08X: erased %u stale func_map entries\n",
++                        found_index, id, (uint32_t)old_base, (uint32_t)section.size,
++                        (uint32_t)fragment_ptr, erased);
+                 fflush(stderr);
+             }
+         }
+@@ -1571,10 +1556,6 @@
+     if (section_addresses != nullptr) {
+         secaddr_set(section.index, fragment_ptr, "register");
+     }
+-
+-    // Issue #9 Phase 1: record this instance's live runtime range so the NEXT load of this id
+-    // at a different base can supersede-unregister it (above).
+-    s_frag_live_range[id] = { (uint32_t)fragment_ptr, (uint32_t)section.size };
+ 
+     // Per-variant synthetic-vram registration: if this section has a
+     // synthetic link identity (ram_addr in the synthetic pool), populate
+@@ -1627,6 +1608,7 @@
+     // (resetting section_addresses[] back to the link literal). One slot
+     // per id, mirroring gFragments[].
+     runtime_fragment_id_to_section[id] = found_index;
++    runtime_fragment_id_live_base[id] = RuntimeFragmentBinding{ found_index, fragment_ptr };
+     record_load_order(found_index);
+ 
+     // Run the textbin trampoline scanner on the fragment, same as the
+@@ -1707,14 +1689,6 @@
+     // upper). This worked for libleo / audio chunked reads (they
+     // re-DMA into already-registered space) but not for Stadium's
+     // chunked initial section loads.
+-
+-    auto runtime_ranges_overlap = [](int32_t a_base, uint32_t a_size,
+-                                     int32_t b_base, uint32_t b_size) {
+-        const uint64_t a_lo = uint32_t(a_base);
+-        const uint64_t b_lo = uint32_t(b_base);
+-        return a_lo < b_lo + uint64_t(b_size) &&
+-               b_lo < a_lo + uint64_t(a_size);
+-    };
+ 
+     auto evict_overlapping_sections = [&](size_t section_index, int32_t implied_base) {
+         const SectionTableEntry& new_section = sections_info.code_sections[section_index];
+@@ -1909,16 +1883,20 @@
+ // clobbered gSegments[] (the menu cursor/icon "sparkle" corruption).
+ void recomp::overlays::unregister_runtime_fragment(uint32_t id) {
+     FuncMapWriteLock _fml;
+-    auto it = runtime_fragment_id_to_section.find(id);
+-    if (it == runtime_fragment_id_to_section.end()) {
++    auto binding_it = runtime_fragment_id_live_base.find(id);
++    if (binding_it == runtime_fragment_id_live_base.end()) {
+         return;
+     }
+-    // Reset section_addresses + drop func_map/loaded_sections entries for
+-    // this section. Idempotent: a second clear with no intervening
+-    // register finds nothing in loaded_sections but re-asserts the link
+-    // literal, which is harmless. The id->section entry is intentionally
+-    // retained as "last section for this id" (re-register overwrites it).
+-    unload_overlay_by_section_index((uint32_t)it->second);
++    const RuntimeFragmentBinding binding = binding_it->second;
++    runtime_fragment_id_live_base.erase(binding_it);
++    auto loaded_it = std::find_if(loaded_sections.begin(), loaded_sections.end(),
++        [&](const LoadedSection& s) {
++            return s.section_table_index == binding.section_index &&
++                   s.loaded_ram_addr == binding.runtime_base;
++        });
++    if (loaded_it != loaded_sections.end()) {
++        unload_overlay_by_section_index((uint32_t)binding.section_index);
++    }
+     {
+         char where[48];
+         std::snprintf(where, sizeof(where), "unregister id=0x%X", id);
+@@ -4405,7 +4383,12 @@
+     for (const auto& ls : loaded_sections) {
+         const SectionTableEntry& sec =
+             sections_info.code_sections[ls.section_table_index];
+-        if (uint32_t(sec.ram_addr) != bucket) continue;
++        uint32_t sec_bucket = uint32_t(sec.ram_addr);
++        uint32_t orig_base = 0;
++        if (is_synthetic_addr(sec_bucket) && section_original_fragment_base(sec, orig_base)) {
++            sec_bucket = orig_base;
++        }
++        if (sec_bucket != bucket) continue;
+         uint32_t base = (uint32_t)ls.loaded_ram_addr;
+         if (addr >= base && addr < base + sec.size) return 1;
+     }
+@@ -4799,8 +4782,14 @@
+             continue;
+         }
+         // Walker is inside this variant. Only useful if the variant
+-        // covers the requested bucket+offset.
+-        if (uint32_t(sec.ram_addr) != bucket) return 0;
++        // covers the requested bucket+offset (including synthetic-pool
++        // variants whose original pattern bucket matches).
++        uint32_t sec_bucket = uint32_t(sec.ram_addr);
++        uint32_t orig_base = 0;
++        if (is_synthetic_addr(sec_bucket) && section_original_fragment_base(sec, orig_base)) {
++            sec_bucket = orig_base;
++        }
++        if (sec_bucket != bucket) return 0;
+         if (offset >= sec.size) return 0;
+         return ls.loaded_ram_addr + int32_t(offset);
+     }
+@@ -4887,19 +4876,19 @@
+     if ((input & 0xFFF00000u) != 0x8FF00000u) return game_result;
+     if (input < 0x81000000u || input >= 0x90000000u) return game_result;
+ 
+-    // Step 2: trust the game's answer when it lands inside a registered
+-    // variant of this bucket. Steady-state walks where gFragments[id]
+-    // happens to point to the correct variant.
++    // Step 2: data-context resolution first when the geo walker's active
++    // pointer identifies one of several concurrently-resident variants of this
++    // bucket (e.g. double-buffered id=0xEF model slots where gFragments[0xEF]
++    // has already moved to the newly-loaded back buffer).
++    int32_t resolved = recomp_resolve_via_data_context(input, data_ctx_addr);
++    if (resolved != 0) return (uint32_t)resolved;
++
++    // Step 3: trust the game's answer when it lands inside a registered
++    // variant of this bucket.
+     if (recomp_addr_in_loaded_variant(input & 0xFFF00000u, game_result)) {
+         return game_result;
+     }
+ 
+-    // Step 3: data-context resolution. The walker's current data
+-    // pointer lives in exactly one variant's RDRAM buffer — resolve
+-    // against that variant.
+-    int32_t resolved = recomp_resolve_via_data_context(input, data_ctx_addr);
+-    if (resolved != 0) return (uint32_t)resolved;
+-
+     // Step 4: fall back to the game's answer. Deliberately do NOT pick
+     // a variant by heuristic — the underlying issue would be a missing
+     // variant load in the game-state orchestration, and a heuristic

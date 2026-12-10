@@ -149,6 +149,11 @@ apply_patch_file \
     "opt-in synchronous audio tasks"
 
 apply_patch_file \
+    "$ANNEPAD_SOURCES/N64ModernRuntime" \
+    "$ANNEPAD_ROOT/patches/n64-modern-runtime/multi-instance-fragment-eviction.patch" \
+    "multi-instance runtime fragment eviction"
+
+apply_patch_file \
     "$ANNEPAD_SOURCES/N64ModernRuntime/N64Recomp" \
     "$ANNEPAD_ROOT/patches/n64recomp-runtime/no-dynamic-code-targets.patch" \
     "runtime recompiler no-dynamic-code targets"
