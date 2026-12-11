@@ -94,10 +94,11 @@ gameplay.
 
 ## Current status
 
-AnnePad 0.2.5 (build 10) is the current release. On a TV or monitor connected
-to an iPad, the game now comes up the right way up and fills the screen. In
-November 2026 it was installed over the previous build on an iPad Pro, with
-saves kept, and played on a 1280×720 TV with a controller.
+AnnePad 0.2.6 (build 11) is the current release. It adds the multi-instance
+fragment eviction fix for rental detail views ([#26](https://github.com/chrissotraidis/annepad/pull/26))
+and the single-script Windows ROM-to-module builder ([#20](https://github.com/chrissotraidis/annepad/pull/20)).
+In November 2026, 0.2.5 was installed over the previous build on an iPad Pro,
+with saves kept, and played on a 1280×720 TV with a controller.
 
 Earlier builds were signed, installed and played on a physical iPad. Files
 import, Metal rendering, touch gameplay, the settings and layout editors,
@@ -121,7 +122,9 @@ Still open:
 - Physical-controller, headphone and Bluetooth audio, interruption, thermal and
   full iPhone acceptance.
 - The Brock-gym battle crash in [issue #2](https://github.com/chrissotraidis/annepad/issues/2).
-  Shareable diagnostics help investigate it, and it isn't confirmed fixed.
+  The fragment eviction fix landed in [#26](https://github.com/chrissotraidis/annepad/pull/26)
+  and passes its runtime regression test; live ROM and physical iOS
+  verification remain open before closing the issue.
 - The foundational upstream project is archived. AnnePad still prepares its
   pinned source with patches, and a maintained-source conversion and complete
   release-source delivery are pending ([modernization record](docs/MODERNIZATION.md)).
