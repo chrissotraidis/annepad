@@ -15,6 +15,7 @@ GAME_PATCHES = (
 RUNTIME_PATCHES = (
     'apple-audio-uaf-size-type', 'static-mobile-core-profile', 'gbcart-exact-rom-validation',
     'atomic-save-lifecycle', 'ios-release-trace-exclusion', 'synchronous-audio-tasks',
+    'multi-instance-fragment-eviction',
 )
 
 
